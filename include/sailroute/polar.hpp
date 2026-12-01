@@ -108,6 +108,7 @@ public:
 
     /// Loads a matrix or native Expedition TWS / (TWA, boat-speed) row polar.
     /// Ambiguous numeric files require an explicit format selection.
+    /// File paths in source metadata and I/O diagnostics are UTF-8.
     static Result<VesselPolar> load(const std::filesystem::path& path);
     static Result<VesselPolar> load(
         const std::filesystem::path& path, const PolarLoadOptions& options);
@@ -130,7 +131,7 @@ public:
     [[nodiscard]] double maximum_tabulated_wind_speed_knots() const noexcept;
     /// Returns a global upper bound on interpolated boat speed.
     [[nodiscard]] double maximum_boat_speed_knots() const noexcept;
-    /// Identifies the loaded file or built-in polar.
+    /// Identifies the loaded file (UTF-8 path) or built-in polar.
     [[nodiscard]] const std::string& source() const noexcept;
 
 private:

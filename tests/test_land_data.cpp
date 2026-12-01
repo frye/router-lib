@@ -114,13 +114,13 @@ Bytes together(std::initializer_list<Bytes> records) {
 
 class Fixture {
 public:
-    explicit Fixture(const Bytes& bytes) {
+    explicit Fixture(const Bytes& bytes, std::filesystem::path filename = {}) {
         static std::atomic<unsigned int> sequence{};
         // Generated fixtures stay in the test working directory, not a
         // machine-global temporary directory or a downloaded dataset.
-        path_ = "sailroute-gshhg-synthetic-" +
+        path_ = filename.empty() ? std::filesystem::path{"sailroute-gshhg-synthetic-" +
             std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()) +
-            "-" + std::to_string(sequence.fetch_add(1U)) + ".b";
+            "-" + std::to_string(sequence.fetch_add(1U)) + ".b"} : std::move(filename);
         std::ofstream stream(path_, std::ios::binary);
         stream.write(reinterpret_cast<const char*>(bytes.data()),
             static_cast<std::streamsize>(bytes.size()));
@@ -155,6 +155,25 @@ double sample(const sailroute::SignedDistanceLandmask& mask, Coordinate point) {
 }
 
 }  // namespace
+
+TEST_CASE("GSHHG UTF-8 paths survive loading metadata and missing-file diagnostics") {
+    const Fixture file(
+        rectangle(0, 1U, -1, {-0.5, -0.5, 0.5, 0.5}),
+        std::filesystem::path{u8"test-gshhg-\u00e9-\u8239.b"});
+    const std::string filename = "test-gshhg-\xc3\xa9-\xe8\x88\xb9.b";
+    const auto loaded = load_gshhg_landmask(file.path(), options());
+    REQUIRE(loaded.has_value());
+    REQUIRE(sample(loaded.value(), {0.0, 0.0}) < 0.0);
+    REQUIRE(loaded.value().metadata().provider.source.starts_with(filename + "; GSHHG,"));
+
+    auto missing_path = file.path();
+    missing_path += ".missing";
+    const auto missing = load_gshhg_landmask(missing_path, options());
+    REQUIRE(!missing.has_value());
+    REQUIRE(missing.error().code == ErrorCode::file_io);
+    REQUIRE(missing.error().message ==
+        "GSHHG: cannot open regular shoreline file: " + filename + ".missing");
+}
 
 TEST_CASE("GSHHG CLI loads a local island and returns a land-aware arrived route") {
     const Fixture island(rectangle(1, 1U, -1, {0.94, 0.68, 1.06, 0.82}));

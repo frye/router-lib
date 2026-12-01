@@ -1,4 +1,5 @@
 #include "sailroute/land_data.hpp"
+#include "path_text.hpp"
 
 #include "environment/spherical.hpp"
 #include "routing/geodesy.hpp"
@@ -210,15 +211,15 @@ Result<Source> read_source(
     WorkBudget& work) {
     std::error_code file_error;
     if (!std::filesystem::is_regular_file(path, file_error)) {
-        return Error{ErrorCode::file_io, "GSHHG: cannot open regular shoreline file: " + path.string()};
+        return Error{ErrorCode::file_io, "GSHHG: cannot open regular shoreline file: " + detail::utf8_path(path)};
     }
     const std::uintmax_t file_size = std::filesystem::file_size(path, file_error);
     if (file_error) {
-        return Error{ErrorCode::file_io, "GSHHG: cannot determine shoreline file size: " + path.string()};
+        return Error{ErrorCode::file_io, "GSHHG: cannot determine shoreline file size: " + detail::utf8_path(path)};
     }
     std::ifstream input(path, std::ios::binary);
     if (!input) {
-        return Error{ErrorCode::file_io, "GSHHG: cannot open shoreline file: " + path.string()};
+        return Error{ErrorCode::file_io, "GSHHG: cannot open shoreline file: " + detail::utf8_path(path)};
     }
     if (file_size == 0U) {
         return invalid_data("empty shoreline file");
@@ -562,7 +563,7 @@ Result<SignedDistanceLandmask> load_gshhg_landmask(
     metadata.provider.name = "gshhg";
     metadata.provider.revision = "native-" + std::to_string(source.value().version);
     metadata.provider.source =
-        path.string() +
+        detail::utf8_path(path) +
         "; GSHHG, Wessel and Smith (https://www.soest.hawaii.edu/pwessel/gshhg/)"
         "; minor great-circle shoreline geometry; distance cap " +
         std::to_string(options.distance_cap_nautical_miles) + " nm";

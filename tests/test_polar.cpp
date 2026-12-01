@@ -12,7 +12,7 @@ namespace {
 
 class PolarFixture {
 public:
-    PolarFixture(std::string name, std::string contents)
+    PolarFixture(std::filesystem::path name, std::string contents)
         : path_(std::filesystem::current_path() / std::move(name)) {
         std::ofstream output(path_);
         output << contents;
@@ -35,6 +35,25 @@ private:
 };
 
 }  // namespace
+
+TEST_CASE("polar UTF-8 paths survive loading metadata and missing-file diagnostics") {
+    const PolarFixture fixture{
+        std::filesystem::path{u8"test-polar-\u00e9-\u8239.csv"},
+        "TWA/TWS,0,10\n0,0,0\n90,0,10\n180,0,5\n"};
+    const std::string filename = "test-polar-\xc3\xa9-\xe8\x88\xb9.csv";
+    const auto loaded = sailroute::VesselPolar::load(fixture.path());
+    REQUIRE(loaded.has_value());
+    REQUIRE_NEAR(loaded.value().boat_speed_knots(10.0, 90.0), 10.0, 1e-12);
+    REQUIRE(loaded.value().source().ends_with(filename + "'"));
+
+    auto missing_path = fixture.path();
+    missing_path += ".missing";
+    const auto missing = sailroute::VesselPolar::load(missing_path);
+    REQUIRE(!missing.has_value());
+    REQUIRE(missing.error().code == sailroute::ErrorCode::file_io);
+    REQUIRE(missing.error().message.starts_with("unable to open polar file '"));
+    REQUIRE(missing.error().message.ends_with(filename + ".missing'"));
+}
 
 TEST_CASE("polar support tolerates geodesic roundoff without bridging forbidden sectors") {
     const PolarFixture fixture{
