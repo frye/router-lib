@@ -108,6 +108,7 @@ public:
 
     /// Loads a matrix or native Expedition TWS / (TWA, boat-speed) row polar.
     /// Ambiguous numeric files require an explicit format selection.
+    /// Valid Unicode paths are UTF-8 in source descriptions and file I/O errors.
     static Result<VesselPolar> load(const std::filesystem::path& path);
     static Result<VesselPolar> load(
         const std::filesystem::path& path, const PolarLoadOptions& options);

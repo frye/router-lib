@@ -1,5 +1,7 @@
 #include "sailroute/polar.hpp"
 
+#include "path_text.hpp"
+
 #include <algorithm>
 #include <array>
 #include <charconv>
@@ -1012,7 +1014,7 @@ Result<VesselPolar> VesselPolar::load(
     std::ifstream input(path);
     if (!input.is_open()) {
         return Error{
-            ErrorCode::file_io, "unable to open polar file '" + path.string() + "'"};
+            ErrorCode::file_io, "unable to open polar file '" + detail::utf8_path(path) + "'"};
     }
 
     std::vector<SourceLine> lines;
@@ -1027,7 +1029,7 @@ Result<VesselPolar> VesselPolar::load(
     }
     if (input.bad()) {
         return Error{
-            ErrorCode::file_io, "error while reading polar file '" + path.string() + "'"};
+            ErrorCode::file_io, "error while reading polar file '" + detail::utf8_path(path) + "'"};
     }
     if (lines.empty()) {
         return invalid_polar(0, "polar file is empty");
@@ -1043,7 +1045,7 @@ Result<VesselPolar> VesselPolar::load(
         std::move(data.wind_speeds),
         std::move(data.wind_angles),
         std::move(data.boat_speeds),
-        "Loaded vessel polar from '" + path.string() + "'",
+        "Loaded vessel polar from '" + detail::utf8_path(path) + "'",
         {},
         {},
         {},

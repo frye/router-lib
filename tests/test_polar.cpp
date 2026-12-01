@@ -1,6 +1,7 @@
 #include "sailroute/polar.hpp"
 
 #include "test_support.hpp"
+#include "utf8_path_fixture.hpp"
 
 #include <cmath>
 #include <filesystem>
@@ -12,7 +13,7 @@ namespace {
 
 class PolarFixture {
 public:
-    PolarFixture(std::string name, std::string contents)
+    PolarFixture(std::filesystem::path name, std::string contents)
         : path_(std::filesystem::current_path() / std::move(name)) {
         std::ofstream output(path_);
         output << contents;
@@ -68,6 +69,29 @@ TEST_CASE("CSV polar loads and interpolates with folded angles") {
     REQUIRE_NEAR(loaded.value().boat_speed_knots(30.0, 270.0), 20.0, 1e-12);
     REQUIRE_NEAR(loaded.value().boat_speed_knots(10.0, 360.0), 0.0, 1e-12);
     REQUIRE_NEAR(loaded.value().boat_speed_knots(0.0, 90.0), 0.0, 1e-12);
+}
+
+TEST_CASE("polar Unicode asset paths retain UTF-8 in source and file errors") {
+    const sailroute::test::UnicodePathDirectory directory;
+    const PolarFixture fixture{
+        directory.path() / std::filesystem::path{u8"polar-\u8239.csv"},
+        "TWA/TWS,0,10\n"
+        "0,0,0\n"
+        "90,0,10\n"};
+
+    const auto loaded = sailroute::VesselPolar::load(fixture.path());
+    REQUIRE(loaded.has_value());
+    REQUIRE(loaded.value().source().find(sailroute::test::UnicodePathDirectory::marker) !=
+        std::string::npos);
+    REQUIRE(loaded.value().source().find("polar-\xe8\x88\xb9.csv") != std::string::npos);
+
+    const auto missing = sailroute::VesselPolar::load(
+        directory.path() / std::filesystem::path{u8"missing-\u8239.pol"});
+    REQUIRE(!missing.has_value());
+    REQUIRE(missing.error().code == sailroute::ErrorCode::file_io);
+    REQUIRE(missing.error().message.find(sailroute::test::UnicodePathDirectory::marker) !=
+        std::string::npos);
+    REQUIRE(missing.error().message.find("missing-\xe8\x88\xb9.pol") != std::string::npos);
 }
 
 TEST_CASE("Expedition polar accepts comments and common delimiters") {
