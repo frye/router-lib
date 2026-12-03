@@ -5,6 +5,7 @@
 #include "../src/routing/geodesy.hpp"
 #include "test_support.hpp"
 #include "grib_fixture.hpp"
+#include "utf8_path_fixture.hpp"
 
 #include <algorithm>
 #include <atomic>
@@ -114,13 +115,14 @@ Bytes together(std::initializer_list<Bytes> records) {
 
 class Fixture {
 public:
-    explicit Fixture(const Bytes& bytes) {
+    explicit Fixture(
+        const Bytes& bytes, const std::filesystem::path& directory = {}) {
         static std::atomic<unsigned int> sequence{};
         // Generated fixtures stay in the test working directory, not a
         // machine-global temporary directory or a downloaded dataset.
-        path_ = "sailroute-gshhg-synthetic-" +
+        path_ = directory / ("sailroute-gshhg-synthetic-" +
             std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()) +
-            "-" + std::to_string(sequence.fetch_add(1U)) + ".b";
+            "-" + std::to_string(sequence.fetch_add(1U)) + ".b");
         std::ofstream stream(path_, std::ios::binary);
         stream.write(reinterpret_cast<const char*>(bytes.data()),
             static_cast<std::streamsize>(bytes.size()));
@@ -218,6 +220,24 @@ TEST_CASE("GSHHG big-endian local island preserves source and bounded coverage")
     const auto outside = mask.certify_segment({0.0, 1.5}, {0.0, 3.0}, 0.0, 12U);
     REQUIRE(!outside.clear);
     REQUIRE(outside.status == sailroute::EnvironmentSampleStatus::outside_coverage);
+}
+
+TEST_CASE("GSHHG Unicode asset paths retain UTF-8 in metadata and file errors") {
+    const sailroute::test::UnicodePathDirectory directory;
+    const Fixture file(
+        rectangle(0, 1U, -1, {-0.5, -0.5, 0.5, 0.5}), directory.path());
+    const auto loaded = load_gshhg_landmask(file.path(), options());
+    REQUIRE(loaded.has_value());
+    REQUIRE(loaded.value().metadata().provider.source.find(
+        sailroute::test::UnicodePathDirectory::marker) != std::string::npos);
+
+    const auto missing = load_gshhg_landmask(
+        directory.path() / std::filesystem::path{u8"missing-\u8239.b"}, options());
+    REQUIRE(!missing.has_value());
+    REQUIRE(missing.error().code == ErrorCode::file_io);
+    REQUIRE(missing.error().message.find(sailroute::test::UnicodePathDirectory::marker) !=
+        std::string::npos);
+    REQUIRE(missing.error().message.find("missing-\xe8\x88\xb9.b") != std::string::npos);
 }
 
 TEST_CASE("GSHHG levels preserve lakes islands and ponds in arbitrary record order") {

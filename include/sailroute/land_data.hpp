@@ -47,7 +47,8 @@ struct LandDataOptions {
 /// Certification is relative to supplied geometry, not chart accuracy. GSHHG
 /// is not a nautical chart; its data license/attribution obligations remain the
 /// caller's responsibility. Source path, format version and GSHHG attribution
-/// are preserved in the returned provider metadata.
+/// are preserved in the returned provider metadata. Valid Unicode paths are
+/// UTF-8 in the metadata and file I/O errors.
 [[nodiscard]] Result<SignedDistanceLandmask> load_gshhg_landmask(
     const std::filesystem::path& path,
     LandDataOptions options);
