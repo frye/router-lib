@@ -50,6 +50,10 @@ public:
 
     /// Returns the environment this router applies, empty when unconfigured.
     [[nodiscard]] const RoutingEnvironment& environment() const noexcept;
+    /// Queries the same admissible bound as conservative beam pruning.
+    /// Missing speed certification yields zero with unavailable status.
+    [[nodiscard]] Result<CoastalRemainingBound> coastal_remaining_bound(
+        const RouteRequest& request, Coordinate position) const;
 
     /// Optimizes a route without intermediate progress delivery.
     [[nodiscard]] Result<RouteResult> optimize(const RouteRequest& request) const;

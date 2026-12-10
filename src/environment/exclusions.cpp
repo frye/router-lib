@@ -20,7 +20,8 @@ using environment_detail::UnitVector;
 // Contact tolerance for boundary tests, in radians of central angle. This is
 // roughly two centimetres on the earth's surface, which is far below any
 // meaningful exclusion tolerance and far above double rounding noise.
-constexpr double boundary_tolerance_radians = 3.0e-9;
+constexpr double boundary_tolerance_radians =
+    environment_detail::ring_boundary_tolerance_radians;
 constexpr double endpoint_parameter_tolerance =
     32.0 * std::numeric_limits<double>::epsilon();
 
@@ -69,30 +70,9 @@ Error invalid_topology(std::string message) {
 }
 
 Result<PreparedRing> prepare_ring(const ExclusionRing& ring) {
-    std::vector<UnitVector> vertices;
-    vertices.reserve(ring.vertices.size());
-    for (const Coordinate vertex : ring.vertices) {
-        if (!is_valid(vertex)) {
-            return invalid_topology(
-                "exclusion ring contains a coordinate outside canonical bounds");
-        }
-        const UnitVector unit = environment_detail::to_unit_vector(vertex);
-        if (!vertices.empty() &&
-            environment_detail::angle_between(vertices.back(), unit) <=
-                boundary_tolerance_radians) {
-            continue;
-        }
-        vertices.push_back(unit);
-    }
-    while (vertices.size() > 1U &&
-           environment_detail::angle_between(vertices.front(), vertices.back()) <=
-               boundary_tolerance_radians) {
-        vertices.pop_back();
-    }
-    if (vertices.size() < 3U) {
-        return invalid_topology(
-            "exclusion ring must contain at least three distinct vertices");
-    }
+    auto normalized = environment_detail::normalize_ring_vertices(ring.vertices);
+    if (!normalized) return normalized.error();
+    std::vector<UnitVector> vertices = std::move(normalized.value());
 
     UnitVector sum{};
     for (const UnitVector vertex : vertices) {

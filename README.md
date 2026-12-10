@@ -32,6 +32,12 @@ ctest --test-dir build --output-on-failure
 | `SAILROUTE_ENABLE_LTO` | OFF | Link-time optimization when available |
 | `SAILROUTE_BUILD_LEGACY_CORPUS` | OFF | Archived compatibility output tool |
 
+Configuration fetches header-only fast_float 8.2.10 at immutable commit
+`34164f547b7df3f5d794ff67e9f885c36819ebfc` for portable, locale-independent
+decimal parsing, including on older macOS standard libraries. It adds no runtime
+library dependency. Its [MIT license](licenses/fast_float-MIT.txt) is included
+in source and installed packages.
+
 For a smaller wind/polar core, disable ensemble and land-data loading. The
 programmatic environmental interfaces remain available:
 
@@ -43,6 +49,19 @@ cmake -S . -B build-core -DCMAKE_BUILD_TYPE=Release \
 Install with `cmake --install build --prefix /your/prefix`, then consume using
 `find_package(sailroute 0.6 CONFIG REQUIRED)` and
 `target_link_libraries(my_app PRIVATE sailroute::sailroute)`.
+
+## Changes in 0.6.1
+
+Navtool's conservative coastal pruning and portable number parsing are now
+upstream, alongside the UTF-8 asset-path fix. Coastal pruning remains **Off**
+by default; enable it explicitly for single-forecast isochrone-beam requests.
+See [the API, proof assumptions and limits](docs/coastal-pruning.md).
+Lattice and ensemble requests reject enabled coastal pruning rather than
+silently changing solvers. Rebuild C++ consumers for the expanded public types.
+
+Off-mode routing and JSON output retain the 0.6 behavior. The frozen v0.3.2
+corpus remains a historical reference, not a 0.6 acceptance test; see the
+[migration guide](docs/migration-v0.6.md).
 
 ## Basic CLI
 

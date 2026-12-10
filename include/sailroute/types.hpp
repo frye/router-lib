@@ -4,6 +4,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <functional>
+#include <memory>
 #include <optional>
 #include <span>
 #include <string>
@@ -356,6 +357,63 @@ enum class PruningStrategy {
     bearing_sectors,
 };
 
+class CoastalTopology;
+enum class CoastalPruningMode { off, conservative };
+enum class CoastalBoundStatus { available, unavailable, disabled };
+struct CoastalRemainingBound {
+    double optimistic_seconds{};
+    CoastalBoundStatus status{CoastalBoundStatus::unavailable};
+    std::string reason;
+    std::optional<double> speed_upper_knots;
+};
+
+/// Hold a water-relative heading for a bounded duration; maneuver time is
+/// included in that duration. Arrival may terminate the action early.
+struct SailingAction {
+    double heading_degrees{};
+    std::chrono::seconds duration{};
+};
+
+struct CoastalPruningOptions {
+    CoastalPruningMode mode{CoastalPruningMode::off};
+    std::shared_ptr<const CoastalTopology> topology;
+    std::string source_identity;
+    std::string domain_identity;
+    double clearance_nautical_miles{};
+    /// Empty proposes one destination-bearing action; failure is normal.
+    std::vector<SailingAction> seed_actions;
+    std::size_t maximum_seed_transitions{512U};
+    /// Optional thread-safe cancellation probe, including seed validation.
+    std::function<bool()> cancelled;
+};
+
+struct CoastalPruningDiagnostics {
+    CoastalPruningMode requested{CoastalPruningMode::off};
+    CoastalPruningMode effective{CoastalPruningMode::off};
+    std::string source_identity;
+    std::string domain_identity;
+    std::string bound_status;
+    std::string seed_status;
+    std::optional<double> speed_upper_knots;
+    std::optional<TimePoint> incumbent_arrival;
+    std::size_t parent_expansions_skipped{};
+    std::size_t candidates_disconnected{};
+    std::size_t candidates_horizon{};
+    std::size_t candidates_incumbent{};
+    std::size_t bound_unavailable{};
+    std::size_t seed_transition_evaluations{};
+    std::size_t topology_work{};
+    std::size_t topology_caps{};
+    double topology_numerical_margin_nautical_miles{};
+    double clearance_nautical_miles{};
+    Coordinate topology_domain_southwest{-90.0, -180.0};
+    Coordinate topology_domain_northeast{90.0, 180.0};
+    bool topology_domain_global_longitude{true};
+    std::string polygon_edge_model;
+    std::size_t maximum_seed_transitions{};
+    bool topology_limited{};
+};
+
 /// Search resolution, pruning, concurrency, progress, and eligibility controls.
 struct RoutingOptions {
     std::chrono::minutes time_step{30};
@@ -413,6 +471,7 @@ struct RoutingOptions {
     std::size_t maximum_retained_nodes{500'000U};
     /// Preserve separated positions as well as headings within a beam bucket.
     bool strategic_retention{true};
+    CoastalPruningOptions coastal_pruning;
 };
 
 enum class RoutingQuality { fast, balanced, high };
@@ -428,13 +487,6 @@ struct RouteRequest {
     RoutingOptions options;
 };
 
-/// Hold a water-relative heading for a bounded duration; maneuver time is
-/// included in that duration. Arrival may terminate the action early.
-struct SailingAction {
-    double heading_degrees{};
-    std::chrono::seconds duration{};
-};
-
 /// Cumulative search-work counters.
 struct RouteDiagnostics {
     std::size_t expanded_nodes{};
@@ -444,6 +496,7 @@ struct RouteDiagnostics {
     std::size_t eligibility_evaluations{};
     std::size_t pruned_candidates{};
     std::size_t future_probe_misses{};
+    std::optional<CoastalPruningDiagnostics> coastal_pruning;
 };
 
 /// Cumulative environmental sampling, evaluation, and rejection counters.
@@ -542,6 +595,9 @@ struct RoutingProgress {
     RoutingSolver solver{RoutingSolver::isochrone_beam};
     std::vector<Coordinate> search_points;
     LatticeSearchProgress search;
+    /// True only for conservative mode: destination_front uses post-proof,
+    /// post-beam retained nodes, never eligible pre-prune candidates.
+    bool post_proof_retained_front{};
 };
 
 /// Callback-scoped progress data used by Router::optimize_view.
@@ -555,6 +611,7 @@ struct RoutingProgressView {
     RoutingSolver solver{RoutingSolver::isochrone_beam};
     std::span<const Coordinate> search_points;
     LatticeSearchProgress search;
+    bool post_proof_retained_front{};
 };
 
 struct RouteRunMetadata {
@@ -595,6 +652,9 @@ struct RouteResult {
     std::optional<EnvironmentDiagnostics> environment_diagnostics;
     std::optional<RouteEnvironmentMetadata> environment;
     std::optional<RouteRunMetadata> run;
+    /// Seed control proposal; seed_status says whether validation completed.
+    /// Preserved for validated seeds even when main search improves the result.
+    std::vector<SailingAction> coastal_seed_actions;
 };
 
 /// Checks coordinate finiteness and canonical latitude/longitude bounds.

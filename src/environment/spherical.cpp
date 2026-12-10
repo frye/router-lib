@@ -29,6 +29,33 @@ bool on_minor_arc(
 
 }  // namespace
 
+Result<std::vector<UnitVector>> normalize_ring_vertices(
+    std::span<const Coordinate> input) {
+    std::vector<UnitVector> vertices;
+    vertices.reserve(input.size());
+    for (const Coordinate vertex : input) {
+        if (!is_valid(vertex)) {
+            return Error{ErrorCode::invalid_environment,
+                "exclusion ring contains a coordinate outside canonical bounds"};
+        }
+        const UnitVector unit = to_unit_vector(vertex);
+        if (!vertices.empty() &&
+            angle_between(vertices.back(), unit) <= ring_boundary_tolerance_radians) {
+            continue;
+        }
+        vertices.push_back(unit);
+    }
+    while (vertices.size() > 1U &&
+           angle_between(vertices.front(), vertices.back()) <= ring_boundary_tolerance_radians) {
+        vertices.pop_back();
+    }
+    if (vertices.size() < 3U) {
+        return Error{ErrorCode::invalid_environment,
+            "exclusion ring must contain at least three distinct vertices"};
+    }
+    return vertices;
+}
+
 UnitVector to_unit_vector(Coordinate coordinate) noexcept {
     const double latitude =
         coordinate.latitude_degrees * std::numbers::pi / 180.0;

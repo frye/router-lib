@@ -10,6 +10,7 @@
 
 #include <array>
 #include <charconv>
+#include <fast_float/fast_float.h>
 #include <chrono>
 #include <cmath>
 #include <cstddef>
@@ -182,7 +183,7 @@ bool parse_double(std::string_view text, double& value) {
     }
     const char* const begin = text.data();
     const char* const end = begin + text.size();
-    const auto parsed = std::from_chars(begin, end, value, std::chars_format::general);
+    const auto parsed = fast_float::from_chars(begin, end, value, fast_float::chars_format::general);
     return parsed.ec == std::errc{} && parsed.ptr == end && std::isfinite(value);
 }
 

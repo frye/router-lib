@@ -27,6 +27,13 @@ enum class VariableTransitionRejection {
     missing_data,
 };
 
+/// Optional bounded/cancellable integration observer (seed phase only).
+struct IntegrationWorkControl {
+    std::size_t evaluations{};
+    std::size_t maximum_evaluations{};
+    bool exhausted{};
+    std::function<bool()> cancelled;
+};
 struct EvaluatedWind {
     double speed_knots{};
     double direction_from_degrees{};
@@ -99,7 +106,8 @@ evaluate_heading_transition(
     TimePoint arrival,
     std::optional<Coordinate> arrival_destination = std::nullopt,
     double arrival_radius_nautical_miles = 0.0,
-    VariableTransitionRejection* rejection = nullptr);
+    VariableTransitionRejection* rejection = nullptr,
+    IntegrationWorkControl* work = nullptr);
 
 [[nodiscard]] Result<std::optional<VariableTransition>>
 evaluate_wait_transition(

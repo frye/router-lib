@@ -1,8 +1,11 @@
 #pragma once
 
+#include "sailroute/error.hpp"
 #include "sailroute/types.hpp"
 
 #include <array>
+#include <span>
+#include <vector>
 
 namespace sailroute::environment_detail {
 
@@ -15,6 +18,13 @@ struct UnitVector {
     double y{};
     double z{};
 };
+
+inline constexpr double ring_boundary_tolerance_radians = 3.0e-9;
+
+/// Shared exclusion/proof normalization: validate coordinates, drop consecutive
+/// angular duplicates and closing duplicates, and require three distinct points.
+[[nodiscard]] Result<std::vector<UnitVector>> normalize_ring_vertices(
+    std::span<const Coordinate> vertices);
 
 [[nodiscard]] UnitVector to_unit_vector(Coordinate coordinate) noexcept;
 [[nodiscard]] Coordinate to_coordinate(UnitVector vector) noexcept;
