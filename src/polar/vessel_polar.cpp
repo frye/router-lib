@@ -4,7 +4,7 @@
 
 #include <algorithm>
 #include <array>
-#include <charconv>
+#include <fast_float/fast_float.h>
 #include <cmath>
 #include <cstddef>
 #include <numbers>
@@ -108,7 +108,7 @@ NumericToken parse_number(std::string_view token) noexcept {
     double value = 0.0;
     const char* const begin = token.data();
     const char* const end = begin + token.size();
-    const auto parsed = std::from_chars(begin, end, value, std::chars_format::general);
+    const auto parsed = fast_float::from_chars(begin, end, value, fast_float::chars_format::general);
     if (parsed.ec != std::errc{} || parsed.ptr != end) {
         return {false, false, 0.0};
     }

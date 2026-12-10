@@ -1,4 +1,5 @@
 #include "sailroute/router.hpp"
+#include "sailroute/coastal_pruning.hpp"
 
 #include "routing/contours.hpp"
 #include "routing/environment_context.hpp"
@@ -133,6 +134,27 @@ std::optional<Error> validate_request(const RouteRequest& request) {
     }
 
     const RoutingOptions& options = request.options;
+    const auto& coastal = options.coastal_pruning;
+    if (coastal.mode != CoastalPruningMode::off && coastal.mode != CoastalPruningMode::conservative) {
+        return Error{ErrorCode::invalid_argument, "unknown coastal pruning mode"};
+    }
+    if (coastal.mode == CoastalPruningMode::conservative) {
+        if (options.solver != RoutingSolver::isochrone_beam || !coastal.topology ||
+            coastal.maximum_seed_transitions > options.maximum_generated_candidates ||
+            coastal.seed_actions.size() > coastal.maximum_seed_transitions ||
+            coastal.source_identity != coastal.topology->options().source_identity ||
+            coastal.domain_identity != coastal.topology->options().domain_identity ||
+            coastal.clearance_nautical_miles != coastal.topology->options().clearance_nautical_miles) {
+            return Error{ErrorCode::invalid_argument,
+                "conservative coastal pruning requires beam, matching topology identity/clearance and bounded seed work"};
+        }
+        for (const auto& action : coastal.seed_actions) {
+            if (!std::isfinite(action.heading_degrees) || action.duration <= std::chrono::seconds::zero() ||
+                action.duration > options.maximum_route_duration) {
+                return Error{ErrorCode::invalid_argument, "invalid coastal seed action"};
+            }
+        }
+    }
     if (options.maximum_integration_step <= std::chrono::minutes::zero() ||
         options.maximum_integration_step > std::chrono::hours{24} ||
         !std::isfinite(options.boat_speed_factor) || options.boat_speed_factor <= 0.0 ||
@@ -1435,6 +1457,38 @@ const RoutingEnvironment& Router::environment() const noexcept {
     return environment_;
 }
 
+Result<CoastalRemainingBound> Router::coastal_remaining_bound(
+    const RouteRequest& request, Coordinate position) const {
+    if (const auto error = validate_request(request)) return *error;
+    if (!is_valid(position)) return Error{ErrorCode::invalid_argument, "invalid bound query position"};
+    const auto& coastal = request.options.coastal_pruning;
+    if (coastal.mode == CoastalPruningMode::off)
+        return CoastalRemainingBound{0.0, CoastalBoundStatus::disabled, "off", {}};
+    if (const auto error = validate_environment(environment_)) return *error;
+    if (coastal.topology->native_landmask()) {
+        if (!environment_.land.configured() ||
+            !coastal.topology->matches_landmask(*environment_.land.landmask) ||
+            coastal.clearance_nautical_miles != environment_.land.clearance_nautical_miles)
+            return Error{ErrorCode::invalid_argument, "bound query topology does not match native enforcement"};
+    } else if (!request.options.segment_eligibility || environment_.land.configured()) {
+        return Error{ErrorCode::invalid_argument, "bound query topology does not match polygon enforcement"};
+    }
+    if (environment_.currents.configured())
+        return CoastalRemainingBound{0.0, CoastalBoundStatus::unavailable, "unknown_current_speed_bound", {}};
+    const double speed = polar_.maximum_boat_speed_knots() * request.options.boat_speed_factor;
+    if (!std::isfinite(speed) || speed <= 0.0)
+        return CoastalRemainingBound{0.0, CoastalBoundStatus::unavailable, "unknown_boat_speed_bound", {}};
+    const double seconds = coastal.topology->optimistic_distance_nautical_miles(position, request.destination,
+        request.options.arrival_radius_nautical_miles + 1.0e-6,
+        !coastal.topology->caller_certified_caps() &&
+            coastal.topology->options().polygon_edges == CoastalPolygonEdges::linear_latitude_longitude
+            ? speed * std::chrono::duration<double, std::ratio<3600>>(request.options.maximum_integration_step).count()
+            : 0.0) * 3600.0 / speed;
+    if (!std::isfinite(seconds))
+        return CoastalRemainingBound{0.0, CoastalBoundStatus::unavailable, "numeric_range", {}};
+    return CoastalRemainingBound{seconds, CoastalBoundStatus::available, "certified_spherical_cap_relaxation", speed};
+}
+
 Result<RouteResult> Router::optimize(const RouteRequest& request) const {
     return optimize_view_controlled(request, RoutingViewControlCallback{});
 }
@@ -1485,7 +1539,8 @@ Result<RouteResult> Router::optimize_controlled(
                 std::vector<Coordinate>{
                     view.search_points.begin(),
                     view.search_points.end()},
-                view.search};
+                view.search,
+                view.post_proof_retained_front};
             return on_progress(progress);
         });
 }
@@ -1518,6 +1573,24 @@ Result<RouteResult> Router::optimize_view_controlled(
     }
     if (!std::isfinite(polar_.maximum_boat_speed_knots() * request.options.boat_speed_factor)) {
         return Error{ErrorCode::invalid_argument, "scaled polar speed exceeds the supported numeric range"};
+    }
+    const auto& coastal = request.options.coastal_pruning;
+    const bool proof_enabled = coastal.mode == CoastalPruningMode::conservative;
+    if (proof_enabled) {
+        if (coastal.cancelled && coastal.cancelled())
+            return Error{ErrorCode::cancelled, "coastal routing cancelled"};
+        if (coastal.topology->native_landmask()) {
+            if (!environment_.land.configured())
+                return Error{ErrorCode::invalid_argument, "native coastal topology requires its enforcement landmask"};
+            const auto& expected = coastal.topology->provider();
+            const auto& actual = environment_.land.landmask->metadata().provider;
+            if (!coastal.topology->matches_landmask(*environment_.land.landmask) ||
+                expected.name != actual.name || expected.source != actual.source || expected.revision != actual.revision ||
+                coastal.clearance_nautical_miles != environment_.land.clearance_nautical_miles)
+                return Error{ErrorCode::invalid_argument, "native coastal topology source/clearance mismatch"};
+        } else if (!request.options.segment_eligibility || environment_.land.configured()) {
+            return Error{ErrorCode::invalid_argument, "polygon coastal topology requires application segment enforcement"};
+        }
     }
 
     const ForecastMetadata& metadata = weather_.metadata();
@@ -1555,6 +1628,35 @@ Result<RouteResult> Router::optimize_view_controlled(
     }
 
     RouteDiagnostics diagnostics;
+    if (proof_enabled) {
+        diagnostics.coastal_pruning.emplace();
+        auto& audit = *diagnostics.coastal_pruning;
+        audit.requested = audit.effective = coastal.mode;
+        audit.source_identity = coastal.source_identity;
+        audit.domain_identity = coastal.domain_identity;
+        audit.topology_work = coastal.topology->construction_work();
+        audit.topology_caps = coastal.topology->cap_count();
+        audit.topology_numerical_margin_nautical_miles = coastal.topology->options().numerical_margin_nautical_miles;
+        audit.clearance_nautical_miles = coastal.clearance_nautical_miles;
+        const auto& domain = coastal.topology->options().domain;
+        audit.topology_domain_southwest = {*domain.south_latitude_degrees, domain.west_longitude_degrees.value_or(-180.0)};
+        audit.topology_domain_northeast = {*domain.north_latitude_degrees, domain.east_longitude_degrees.value_or(180.0)};
+        audit.topology_domain_global_longitude = domain.global_longitude_coverage;
+        audit.polygon_edge_model = coastal.topology->caller_certified_caps() ? "caller_certified_caps" :
+            coastal.topology->options().polygon_edges == CoastalPolygonEdges::great_circle
+                ? "great_circle" : "linear_latitude_longitude";
+        audit.maximum_seed_transitions = coastal.maximum_seed_transitions;
+        audit.topology_limited = coastal.topology->construction_limited();
+        audit.seed_status = "not_started";
+        // Both supported polar interpolants are bounded by the table maximum.
+        // Wave acceleration is rejected by the exact transition contract.
+        // Arbitrary current providers have no global speed certificate.
+        if (!environment_.currents.configured()) {
+            const double speed = polar_.maximum_boat_speed_knots() * request.options.boat_speed_factor;
+            if (speed > 0.0 && std::isfinite(speed)) audit.speed_upper_knots = speed;
+        }
+        audit.bound_status = audit.speed_upper_knots ? "certified" : "zero_unknown_current_or_speed";
+    }
     EnvironmentDiagnostics environment_diagnostics = preflight;
     std::vector<SearchNode> nodes;
     nodes.reserve(1024);
@@ -1574,6 +1676,10 @@ Result<RouteResult> Router::optimize_view_controlled(
     if (detail::great_circle_distance_nautical_miles(
             request.start,
             request.destination) <= request.options.arrival_radius_nautical_miles) {
+        if (proof_enabled) {
+            diagnostics.coastal_pruning->seed_status = "not_needed_start_arrival";
+            diagnostics.coastal_pruning->incumbent_arrival = departure;
+        }
         return make_route_result(
             departure,
             departure_source,
@@ -1610,8 +1716,101 @@ Result<RouteResult> Router::optimize_view_controlled(
         has_segment_eligibility};
     ProgressScratch progress_scratch;
     NodeIndex best_route_end = 0U;
+    std::optional<RouteResult> incumbent;
+    std::vector<SailingAction> seed_controls;
+    if (proof_enabled && coastal.maximum_seed_transitions > 0U && route_end > departure) {
+        auto& audit = *diagnostics.coastal_pruning;
+        audit.seed_status = "running";
+        seed_controls = coastal.seed_actions;
+        if (seed_controls.empty()) seed_controls.push_back({
+            detail::initial_bearing_degrees(request.start, request.destination),
+            std::chrono::duration_cast<std::chrono::seconds>(route_end - departure)});
+        if (on_progress && on_progress(RoutingProgressView{
+                departure, {}, {}, {}, {}, diagnostics, RoutingSolver::isochrone_beam, {}, {}, true}) == RoutingProgressDecision::cancel)
+            return cancelled_error(diagnostics);
+        std::vector<RoutePoint> seed_points{nodes.front().point};
+        detail::OperationalConfiguration seed_configuration;
+        bool cancelled = false;
+        detail::IntegrationWorkControl seed_work{0U, coastal.maximum_seed_transitions, false, [&] {
+            audit.seed_transition_evaluations = seed_work.evaluations;
+            if (coastal.cancelled && coastal.cancelled()) return true;
+            return on_progress && seed_work.evaluations > 0U && seed_work.evaluations % 32U == 0U &&
+                on_progress(RoutingProgressView{departure, {}, {}, {}, {}, diagnostics,
+                    RoutingSolver::isochrone_beam, {}, {}, true}) == RoutingProgressDecision::cancel;
+        }};
+        RoutingOptions seed_options = request.options;
+        seed_options.coastal_pruning.mode = CoastalPruningMode::off;
+        seed_options.segment_eligibility = [&](const RouteSegmentView& segment) {
+            if (coastal.cancelled && coastal.cancelled()) { cancelled = true; return false; }
+            return !request.options.segment_eligibility || request.options.segment_eligibility(segment);
+        };
+        for (const auto& action : seed_controls) {
+            if (seed_points.back().time >= route_end) break;
+            if (seed_points.size() >= request.options.maximum_retained_nodes)
+                return Error{ErrorCode::resource_limit, "seed integration vertex limit reached"};
+            seed_options.maximum_retained_nodes = request.options.maximum_retained_nodes - seed_points.size() + 1U;
+            auto transition = detail::evaluate_heading_transition(
+                weather_, polar_, seed_options, environment_, environment_diagnostics,
+                seed_points.back(), seed_configuration, action.heading_degrees,
+                std::min(route_end, seed_points.back().time + action.duration),
+                request.destination, request.options.arrival_radius_nautical_miles, nullptr, &seed_work);
+            audit.seed_transition_evaluations = seed_work.evaluations;
+            if (cancelled) return cancelled_error(diagnostics);
+            if (!transition) return transition.error();
+            if (!transition.value()) break;
+            auto& value = *transition.value();
+            seed_points.insert(seed_points.end(), value.intermediate_points.begin(), value.intermediate_points.end());
+            seed_points.push_back(value.point);
+            seed_configuration = value.configuration;
+            if (detail::great_circle_distance_nautical_miles(value.point.position, request.destination) <=
+                request.options.arrival_radius_nautical_miles + 1.0e-6) {
+                incumbent = make_route_result(departure, departure_source, RouteCompletion::destination_reached,
+                    metadata, request, polar_.source(), std::move(seed_points), {}, diagnostics,
+                    environment_, environment_diagnostics);
+                audit.incumbent_arrival = incumbent->arrival_time;
+                break;
+            }
+        }
+        audit.seed_status = incumbent ? "validated" : seed_work.exhausted ? "budget_exhausted" : "no_feasible_seed";
+    } else if (proof_enabled) {
+        diagnostics.coastal_pruning->seed_status =
+            coastal.maximum_seed_transitions == 0U ? "disabled" : "horizon_exhausted";
+    }
+    const auto finish_incumbent = [&]() -> RouteResult {
+        auto result = *incumbent;
+        result.diagnostics = diagnostics;
+        if (result.environment_diagnostics) result.environment_diagnostics = environment_diagnostics;
+        result.isochrones = std::move(isochrones);
+        result.coastal_seed_actions = seed_controls;
+        return result;
+    };
+    const auto reject_by_proof = [&](const RoutePoint& point, bool parent) {
+        if (!proof_enabled) return false;
+        auto& audit = *diagnostics.coastal_pruning;
+        if (!audit.speed_upper_knots) { ++audit.bound_unavailable; return false; }
+        const double lower_seconds = coastal.topology->optimistic_distance_nautical_miles(
+            point.position, request.destination, request.options.arrival_radius_nautical_miles + 1.0e-6,
+            !coastal.topology->caller_certified_caps() &&
+                coastal.topology->options().polygon_edges == CoastalPolygonEdges::linear_latitude_longitude
+                ? *audit.speed_upper_knots * std::chrono::duration<double, std::ratio<3600>>(
+                    request.options.maximum_integration_step).count()
+                : 0.0) *
+            3600.0 / *audit.speed_upper_knots;
+        if (!std::isfinite(lower_seconds)) { ++audit.bound_unavailable; return false; }
+        // Whole-second arrival quantization and floating point: preserve ties.
+        const bool horizon = lower_seconds >
+            std::chrono::duration<double>(route_end - point.time).count() + 2.0;
+        const bool beaten = incumbent && lower_seconds >
+            std::chrono::duration<double>(incumbent->arrival_time - point.time).count() + 2.0;
+        if (!horizon && !beaten) return false;
+        if (parent) ++audit.parent_expansions_skipped;
+        else if (horizon) ++audit.candidates_horizon;
+        else ++audit.candidates_incumbent;
+        return true;
+    };
     auto finish_without_arrival = [&]() -> Result<RouteResult> {
-        return make_route_result(
+        if (incumbent) return finish_incumbent();
+        auto result = make_route_result(
             departure,
             departure_source,
             forecast_limited
@@ -1625,9 +1824,16 @@ Result<RouteResult> Router::optimize_view_controlled(
             diagnostics,
             environment_,
             environment_diagnostics);
+        result.coastal_seed_actions = seed_controls;
+        return result;
     };
 
     while (!frontier.empty()) {
+        if (proof_enabled) {
+            if (coastal.cancelled && coastal.cancelled()) return cancelled_error(diagnostics);
+            std::erase_if(frontier, [&](NodeIndex index) { return reject_by_proof(nodes[index].point, true); });
+            if (frontier.empty()) return finish_without_arrival();
+        }
         const std::size_t headings_with_augmentation = heading_count + 5U;
         if (nodes.size() >= request.options.maximum_retained_nodes ||
             frontier.size() >
@@ -1839,13 +2045,15 @@ Result<RouteResult> Router::optimize_view_controlled(
         }
 
         if (best_arrival.has_value()) {
+            if (incumbent && incumbent->arrival_time <= best_arrival->candidate.point.time)
+                return finish_incumbent();
             nodes.push_back(SearchNode{
                 std::move(best_arrival->candidate.point),
                 best_arrival->candidate.parent,
                 best_arrival->candidate.configuration,
                 std::move(best_arrival->candidate.intermediate_points)});
             ++diagnostics.retained_candidates;
-            return make_route_result(
+            auto result = make_route_result(
                 departure,
                 departure_source,
                 RouteCompletion::destination_reached,
@@ -1857,9 +2065,17 @@ Result<RouteResult> Router::optimize_view_controlled(
                 diagnostics,
                 environment_,
                 environment_diagnostics);
+            result.coastal_seed_actions = seed_controls;
+            if (result.diagnostics.coastal_pruning)
+                result.diagnostics.coastal_pruning->incumbent_arrival = result.arrival_time;
+            return result;
         }
 
         if (candidates.empty()) {
+            if (incumbent) {
+                if (interpolation_error.has_value()) return *interpolation_error;
+                return finish_incumbent();
+            }
             if (has_segment_eligibility &&
                 generated_this_step > 0U &&
                 eligible_this_step == 0U) {
@@ -1877,6 +2093,12 @@ Result<RouteResult> Router::optimize_view_controlled(
                     std::to_string(diagnostics.time_steps)};
         }
 
+        if (proof_enabled) {
+            std::erase_if(candidates, [&](const Candidate& candidate) {
+                return reject_by_proof(candidate.point, false);
+            });
+            if (candidates.empty()) return finish_without_arrival();
+        }
         diagnostics.future_probe_misses +=
             score_future_positions(candidates, weather_, polar_, request, route_end);
         prune_candidates_into(
@@ -1890,7 +2112,7 @@ Result<RouteResult> Router::optimize_view_controlled(
                 0U;
         const RoutingProgressPayload progress_payload =
             request.options.progress.payload;
-        const bool build_pre_prune_front =
+        const bool build_pre_prune_front = !proof_enabled &&
             deliver_progress &&
             has_payload(
                 progress_payload,
@@ -2004,7 +2226,7 @@ Result<RouteResult> Router::optimize_view_controlled(
             if (has_payload(
                     payload,
                     RoutingProgressPayload::destination_front)) {
-                if (request.options.progress.destination_front.mode ==
+                if (proof_enabled || request.options.progress.destination_front.mode ==
                     DestinationFrontMode::retained_frontier) {
                     if (const auto error = detail::build_destination_front_into(
                             progress_scratch.retained_points,
@@ -2040,7 +2262,8 @@ Result<RouteResult> Router::optimize_view_controlled(
                 diagnostics,
                 RoutingSolver::isochrone_beam,
                 {},
-                {}};
+                {},
+                proof_enabled};
             const RoutingProgressDecision decision = on_progress(progress);
             if (decision == RoutingProgressDecision::cancel) {
                 return cancelled_error(diagnostics);

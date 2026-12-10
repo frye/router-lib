@@ -55,6 +55,8 @@ const EnsembleDataset& EnsembleRouter::dataset() const noexcept {
 
 Result<EnsembleRouteResult> EnsembleRouter::optimize(
     const EnsembleRouteRequest& request) const {
+    if (request.options.coastal_pruning.mode != CoastalPruningMode::off)
+        return Error{ErrorCode::invalid_argument, "coastal pruning is unsupported by ensemble solvers"};
     if (request.enable_experimental_beam !=
         (request.solver == EnsembleSolver::experimental_isochrone_beam)) {
         return Error{
@@ -77,6 +79,8 @@ Result<EnsembleRouteResult> EnsembleRouter::optimize(
 Result<EnsembleRouteResult> EnsembleRouter::optimize_controlled(
     const EnsembleRouteRequest& request,
     const EnsembleControlCallback& on_progress) const {
+    if (request.options.coastal_pruning.mode != CoastalPruningMode::off)
+        return Error{ErrorCode::invalid_argument, "coastal pruning is unsupported by ensemble solvers"};
     detail::EnsembleStepCallback step;
     if (on_progress) {
         step = [&on_progress](const EnsembleProgressView& view) {
@@ -128,6 +132,8 @@ Result<EnsembleRouteResult> EnsembleRouter::optimize(
 Result<EnsembleRouteResult> EnsembleRouter::optimize_view_controlled(
     const EnsembleRouteRequest& request,
     const EnsembleViewControlCallback& on_progress) const {
+    if (request.options.coastal_pruning.mode != CoastalPruningMode::off)
+        return Error{ErrorCode::invalid_argument, "coastal pruning is unsupported by ensemble solvers"};
     detail::EnsembleStepCallback step;
     if (on_progress) {
         step = [&on_progress](const EnsembleProgressView& view) {

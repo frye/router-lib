@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.20)
 
-project(sailroute VERSION 0.6.0 LANGUAGES CXX)
+project(sailroute VERSION 0.6.1 LANGUAGES CXX)
 
 include(GNUInstallDirs)
 include(CMakePackageConfigHelpers)
@@ -13,6 +13,14 @@ option(SAILROUTE_ENABLE_LAND_DATA "Build the optional local GSHHG adapter" ON)
 option(SAILROUTE_BUILD_LEGACY_CORPUS "Build the archived compatibility output tool" OFF)
 
 find_package(Threads REQUIRED)
+include(FetchContent)
+FetchContent_Declare(sailroute_fast_float
+    GIT_REPOSITORY https://github.com/fastfloat/fast_float.git
+    GIT_TAG 34164f547b7df3f5d794ff67e9f885c36819ebfc
+    GIT_SHALLOW OFF)
+FetchContent_MakeAvailable(sailroute_fast_float)
+
+# fast_float v8.2.10 keeps decimal parsing independent of the system libc++.
 find_package(eccodes CONFIG QUIET)
 
 if(NOT TARGET eccodes AND NOT TARGET eccodes_shared AND NOT TARGET ECCODES::eccodes)
@@ -37,6 +45,7 @@ add_library(sailroute STATIC
     src/environment/landmask.cpp
     src/environment/spherical.cpp
     src/routing/contours.cpp
+    src/routing/coastal_pruning.cpp
     src/routing/front.cpp
     src/routing/geodesy.cpp
     src/routing/intervals.cpp
@@ -75,6 +84,7 @@ target_include_directories(sailroute
         ${CMAKE_CURRENT_SOURCE_DIR}/src
 )
 target_link_libraries(sailroute PRIVATE ECCODES::eccodes Threads::Threads)
+target_link_libraries(sailroute PRIVATE $<BUILD_INTERFACE:FastFloat::fast_float>)
 
 if(MSVC)
     target_compile_options(sailroute PRIVATE /W4 /permissive-)
@@ -93,12 +103,14 @@ endif()
 add_executable(sailroute_cli apps/sailroute.cpp)
 set_target_properties(sailroute_cli PROPERTIES OUTPUT_NAME sailroute)
 target_link_libraries(sailroute_cli PRIVATE sailroute::sailroute)
+target_link_libraries(sailroute_cli PRIVATE FastFloat::fast_float)
 
 if(SAILROUTE_BUILD_TESTS)
     enable_testing()
     add_executable(sailroute_tests
         tests/test_main.cpp
         tests/test_contours.cpp
+        tests/test_coastal_pruning.cpp
         tests/test_environment.cpp
         tests/test_exclusions.cpp
         tests/test_front.cpp
@@ -176,6 +188,15 @@ if(SAILROUTE_BUILD_TESTS)
         COMMAND sailroute_ensemble_cli_positive)
     endif()
     add_test(NAME sailroute_cli_help COMMAND sailroute_cli --help)
+    add_cli_failure_test(sailroute_cli_scientific_number
+        "cannot open GRIB file"
+        --grib sailroute-missing-forecast.grib
+        --start 0,0 --destination 0,1 --boat-speed-factor 9e-1)
+    foreach(token IN ITEMS 1e309 1e-9999 NaN 0.9junk)
+        add_cli_failure_test("sailroute_cli_invalid_number_${token}"
+            "--boat-speed-factor has an invalid numeric value"
+            --boat-speed-factor "${token}")
+    endforeach()
     add_test(NAME sailroute_cli_cruising COMMAND sailroute_cli
         --grib "${CMAKE_CURRENT_SOURCE_DIR}/samples/sample.grib"
         --polar "${CMAKE_CURRENT_SOURCE_DIR}/samples/sample.pol"
@@ -452,6 +473,8 @@ install(TARGETS sailroute sailroute_cli
     ARCHIVE DESTINATION ${CMAKE_INSTALL_LIBDIR}
 )
 install(DIRECTORY include/ DESTINATION ${CMAKE_INSTALL_INCLUDEDIR})
+install(FILES licenses/fast_float-MIT.txt
+    DESTINATION ${CMAKE_INSTALL_DATADIR}/sailroute/licenses)
 install(EXPORT sailrouteTargets
     FILE sailrouteTargets.cmake
     NAMESPACE sailroute::

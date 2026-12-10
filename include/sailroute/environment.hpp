@@ -317,6 +317,10 @@ public:
 
     [[nodiscard]] const LandmaskMetadata& metadata() const noexcept;
     [[nodiscard]] const EnvironmentGridSpec& grid() const noexcept;
+    /// Exact immutable data identity, including uncertainty and coverage.
+    [[nodiscard]] bool shares_data_with(const SignedDistanceLandmask& other) const noexcept {
+        return impl_ == other.impl_;
+    }
     /// Bilinearly interpolates signed distance at a canonical coordinate.
     [[nodiscard]] EnvironmentSample<double> signed_distance_nautical_miles(
         Coordinate coordinate) const;

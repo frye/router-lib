@@ -1,4 +1,5 @@
 #include "sailroute/router.hpp"
+#include "sailroute/coastal_pruning.hpp"
 #include "sailroute/time.hpp"
 
 #include "../benchmarks/strategic_benchmark.hpp"
@@ -201,6 +202,34 @@ void check_delayed_corridor(double reflection, bool with_island = false) {
     greedy_request.options.max_nodes_per_bucket = 1U;
     const auto greedy = optimize(router, greedy_request);
     const auto reference = exhaustive_reference(weather, polar, request, environment);
+    auto conservative_request = request;
+    sailroute::CoastalTopologyOptions proof_options;
+    proof_options.source_identity = "strategic-relaxed-water";
+    proof_options.domain_identity = "global";
+    auto proof = sailroute::CoastalTopology::from_polygons({}, {}, proof_options);
+    REQUIRE(proof.has_value());
+    auto& coastal = conservative_request.options.coastal_pruning;
+    coastal.mode = sailroute::CoastalPruningMode::conservative;
+    coastal.topology = proof.value();
+    coastal.source_identity = proof_options.source_identity;
+    coastal.domain_identity = proof_options.domain_identity;
+    // The exhaustive action sequence is validated by the SAME exact transition
+    // kernel before becoming an incumbent; locally losing histories survive.
+    if (with_island) {
+        const auto unguided = optimize(router, conservative_request);
+        REQUIRE(unguided.diagnostics.coastal_pruning->seed_status == "no_feasible_seed");
+    }
+    coastal.seed_actions = reference.actions;
+    const auto conservative = optimize(router, conservative_request);
+    for (const auto& point : reference.points) {
+        const auto bound = router.coastal_remaining_bound(conservative_request, point.position);
+        REQUIRE(bound.has_value());
+        REQUIRE(bound.value().optimistic_seconds <=
+            std::chrono::duration<double>(reference.points.back().time - point.time).count() + 2.0);
+    }
+    REQUIRE(conservative.arrival_time <= strategic.arrival_time + std::chrono::seconds{2});
+    REQUIRE(conservative.diagnostics.coastal_pruning->seed_status == "validated");
+    require_multi_step_sacrifice(conservative.points, greedy, request, reflection, with_island);
     std::cout << "strategic corridor reflection=" << reflection
               << " island=" << with_island
               << " strategic_s=" << (strategic.arrival_time - *request.departure_time).count()

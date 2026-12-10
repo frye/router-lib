@@ -53,7 +53,8 @@ Result<std::optional<VariableTransition>> maneuver_phase(
     const WeatherDataset& weather, const RoutingOptions& options,
     const RoutingEnvironment& environment, EnvironmentDiagnostics& diagnostics,
     const RoutePoint& parent, OperationalConfiguration configuration,
-    double heading, TimePoint action_end, VariableTransitionRejection* rejection) {
+    double heading, TimePoint action_end, VariableTransitionRejection* rejection,
+    IntegrationWorkControl* work = nullptr) {
     if (!options.maneuver.active()) {
         return std::optional<VariableTransition>{VariableTransition{parent, configuration, {}}};
     }
@@ -81,6 +82,15 @@ Result<std::optional<VariableTransition>> maneuver_phase(
     VariableTransition result{parent, target, {}};
     const TimePoint end = parent.time + delay;
     while (result.point.time < end) {
+        if (work) {
+            if (work->cancelled && work->cancelled())
+                return Error{ErrorCode::cancelled, "seed maneuver cancelled"};
+            if (work->evaluations >= work->maximum_evaluations) {
+                work->exhausted = true;
+                return std::optional<VariableTransition>{};
+            }
+            ++work->evaluations;
+        }
         if (result.intermediate_points.size() + 2U > options.maximum_retained_nodes) {
             return Error{ErrorCode::resource_limit, "maneuver integration vertex limit reached"};
         }
@@ -151,7 +161,7 @@ Result<std::optional<VariableTransition>> evaluate_heading_transition(
     EnvironmentDiagnostics& diagnostics, const RoutePoint& parent,
     OperationalConfiguration configuration, double heading, TimePoint arrival,
     std::optional<Coordinate> destination, double radius,
-    VariableTransitionRejection* rejection) {
+    VariableTransitionRejection* rejection, IntegrationWorkControl* work) {
     if (options.maximum_integration_step <= std::chrono::minutes::zero()) {
         return Error{ErrorCode::invalid_argument, "maximum integration step must be positive"};
     }
@@ -161,12 +171,21 @@ Result<std::optional<VariableTransition>> evaluate_heading_transition(
     sailing_options.maneuver.gybe_penalty = std::chrono::seconds::zero();
     sailing_options.segment_eligibility = {};
     while (result.point.time < arrival) {
+        if (work) {
+            if (work->cancelled && work->cancelled())
+                return Error{ErrorCode::cancelled, "seed integration cancelled"};
+            if (work->evaluations >= work->maximum_evaluations) {
+                work->exhausted = true;
+                return std::optional<VariableTransition>{};
+            }
+            ++work->evaluations;
+        }
         if (result.intermediate_points.size() + 2U > options.maximum_retained_nodes) {
             return Error{ErrorCode::resource_limit, "integration vertex limit reached"};
         }
         auto maneuver = maneuver_phase(
             weather, options, environment, diagnostics, result.point,
-            result.configuration, heading, arrival, rejection);
+            result.configuration, heading, arrival, rejection, work);
         if (!maneuver || !maneuver.value()) return maneuver;
         if (maneuver.value()->point.time != result.point.time) {
             append_phase(result, std::move(*maneuver.value()), parent.time);

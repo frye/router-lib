@@ -111,6 +111,17 @@ void append_provider(
 }
 
 Result<std::string> validate_route_numbers(const RouteResult& route) {
+    if (route.diagnostics.coastal_pruning) {
+        const auto& audit = *route.diagnostics.coastal_pruning;
+        if ((audit.speed_upper_knots && (!std::isfinite(*audit.speed_upper_knots) || *audit.speed_upper_knots <= 0.0)) ||
+            !std::isfinite(audit.topology_numerical_margin_nautical_miles) ||
+            !std::isfinite(audit.clearance_nautical_miles) ||
+            !is_valid(audit.topology_domain_southwest) || !is_valid(audit.topology_domain_northeast))
+            return invalid_numeric_value("coastal_pruning");
+        for (const auto& action : route.coastal_seed_actions)
+            if (!std::isfinite(action.heading_degrees) || action.duration <= std::chrono::seconds::zero())
+                return invalid_numeric_value("coastal_seed_action");
+    }
     if (route.lattice_diagnostics.has_value() &&
         !std::isfinite(
             route.lattice_diagnostics
@@ -242,6 +253,65 @@ Result<std::string> route_to_json(const RouteResult& route) {
     output.append(std::to_string(route.diagnostics.pruned_candidates));
     output.append(",\"futureProbeMisses\":");
     output.append(std::to_string(route.diagnostics.future_probe_misses));
+    if (route.diagnostics.coastal_pruning) {
+        const auto& audit = *route.diagnostics.coastal_pruning;
+        output.append(",\"coastalPruning\":{\"schemaVersion\":1,\"requested\":");
+        serialization_detail::append_json_string(output, audit.requested == CoastalPruningMode::conservative ? "conservative" : "off");
+        output.append(",\"effective\":");
+        serialization_detail::append_json_string(output, audit.effective == CoastalPruningMode::conservative ? "conservative" : "off");
+        output.append(",\"topologyRepresentation\":\"spherical_caps_v1\",\"sourceIdentity\":");
+        serialization_detail::append_json_string(output, audit.source_identity);
+        output.append(",\"domainIdentity\":");
+        serialization_detail::append_json_string(output, audit.domain_identity);
+        output.append(",\"topologyDomainSouthwest\":");
+        append_coordinate(output, audit.topology_domain_southwest);
+        output.append(",\"topologyDomainNortheast\":");
+        append_coordinate(output, audit.topology_domain_northeast);
+        output.append(",\"topologyDomainGlobalLongitude\":");
+        output.append(audit.topology_domain_global_longitude ? "true" : "false");
+        output.append(",\"polygonEdgeModel\":");
+        serialization_detail::append_json_string(output, audit.polygon_edge_model);
+        output.append(",\"strictComparisonToleranceSeconds\":2");
+        output.append(",\"topologyLimited\":");
+        output.append(audit.topology_limited ? "true" : "false");
+        output.append(",\"boundStatus\":");
+        serialization_detail::append_json_string(output, audit.bound_status);
+        output.append(",\"seedStatus\":");
+        serialization_detail::append_json_string(output, audit.seed_status);
+        output.append(",\"speedUpperKnots\":");
+        if (audit.speed_upper_knots) output.append(std::to_string(*audit.speed_upper_knots));
+        else output.append("null");
+        output.append(",\"incumbentArrival\":");
+        if (audit.incumbent_arrival)
+            serialization_detail::append_json_string(output, format_utc_time(*audit.incumbent_arrival));
+        else output.append("null");
+        const auto count = [&](const char* name, std::size_t value) {
+            output.append(",\""); output.append(name); output.append("\":"); output.append(std::to_string(value));
+        };
+        count("parentExpansionsSkipped", audit.parent_expansions_skipped);
+        count("candidatesDisconnected", audit.candidates_disconnected);
+        count("candidatesHorizon", audit.candidates_horizon);
+        count("candidatesIncumbent", audit.candidates_incumbent);
+        count("boundUnavailable", audit.bound_unavailable);
+        count("seedTransitionEvaluations", audit.seed_transition_evaluations);
+        count("maximumSeedTransitions", audit.maximum_seed_transitions);
+        count("topologyWork", audit.topology_work);
+        count("topologyCaps", audit.topology_caps);
+        output.append(",\"numericalMarginNm\":");
+        output.append(std::to_string(audit.topology_numerical_margin_nautical_miles));
+        output.append(",\"clearanceNm\":");
+        output.append(std::to_string(audit.clearance_nautical_miles));
+        output.append(",\"seedActions\":[");
+        bool first_action = true;
+        for (const auto& action : route.coastal_seed_actions) {
+            if (!first_action) output.push_back(',');
+            first_action = false;
+            output.append("{\"headingDegrees\":"); output.append(std::to_string(action.heading_degrees));
+            output.append(",\"durationSeconds\":"); output.append(std::to_string(action.duration.count()));
+            output.push_back('}');
+        }
+        output.append("]}");
+    }
     output.push_back('}');
     if (route.run) {
         const auto& run = *route.run;

@@ -126,6 +126,12 @@ TEST_CASE("experimental ensemble beam requires an exact explicit opt in") {
     REQUIRE(defaults.solver == EnsembleSolver::time_dependent_lattice);
     REQUIRE(!defaults.enable_experimental_beam);
     REQUIRE(!EnsembleRouteResult{}.experimental);
+    auto coastal = beam_request();
+    coastal.options.coastal_pruning.mode = sailroute::CoastalPruningMode::conservative;
+    const auto unsupported = router.optimize(coastal);
+    REQUIRE(!unsupported && unsupported.error().code == ErrorCode::invalid_argument);
+    const auto unsupported_view = router.optimize_view(coastal, [](const sailroute::EnsembleProgressView&) {});
+    REQUIRE(!unsupported_view && unsupported_view.error().code == ErrorCode::invalid_argument);
 }
 
 TEST_CASE("experimental beam keeps canonical identical member states") {

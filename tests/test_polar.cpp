@@ -71,6 +71,34 @@ TEST_CASE("CSV polar loads and interpolates with folded angles") {
     REQUIRE_NEAR(loaded.value().boat_speed_knots(0.0, 90.0), 0.0, 1e-12);
 }
 
+TEST_CASE("polar portable decimal parsing preserves finite values and rejects invalid tokens") {
+    struct Sample { const char* token; double expected; };
+    for (const auto& sample : {
+             Sample{"\"+6.25e+0\"", 6.25},
+             Sample{"4.9406564584124654e-324", std::numeric_limits<double>::denorm_min()},
+             Sample{"2.2250738585072014e-308", std::numeric_limits<double>::min()},
+             Sample{"-0", 0.0}}) {
+        const PolarFixture valid{
+            "test_polar_portable_valid.csv",
+            std::string{"TWA/TWS,1e1,20\n45,6,7\n90,"} +
+                sample.token + ",8\n135,6,7\n"};
+        const auto loaded = sailroute::VesselPolar::load(valid.path());
+        REQUIRE(loaded.has_value());
+        REQUIRE(loaded.value().boat_speed_knots(10.0, 90.0) == sample.expected);
+    }
+
+    for (const std::string token : {
+             "1e309", "1e-9999", "NaN", "inf", "6.25junk", "1,25", "--2"}) {
+        const PolarFixture invalid{
+            "test_polar_portable_invalid.csv",
+            "TWA/TWS,0,10\n0,0,0\n90,0," + token + "\n"};
+        const auto result = sailroute::VesselPolar::load(invalid.path());
+        REQUIRE(!result.has_value());
+        REQUIRE(result.error().code == sailroute::ErrorCode::invalid_polar);
+        REQUIRE(result.error().message.find("line 3") != std::string::npos);
+    }
+}
+
 TEST_CASE("polar Unicode asset paths retain UTF-8 in source and file errors") {
     const sailroute::test::UnicodePathDirectory directory;
     const PolarFixture fixture{
